@@ -232,3 +232,45 @@ fn bounded_receipt_and_physical_size_checked_before_copy() -> Result<()> {
     assert!(!dest.exists());
     Ok(())
 }
+
+#[test]
+fn equivalent_path_spellings_preserve_the_publication_boundary() -> Result<()> {
+    let s = Scratch::new();
+    let source = s.path("Catalog");
+    drop(Database::open(&source, Options::default())?);
+    let alias = s.path("CATALOG");
+    if !alias.exists() {
+        return Ok(()); // This filesystem treats these as distinct names.
+    }
+    assert_eq!(fs::metadata(&source)?.ino(), fs::metadata(&alias)?.ino());
+    assert!(create_checkpoint(&source, alias.join("nested")).is_err());
+    assert!(!source.join("nested").exists());
+
+    let image = s.path("Archive");
+    let receipt = create_checkpoint(&source, &image)?;
+    assert!(
+        restore_checkpoint_verified(&image, s.path("ARCHIVE/nested"), &receipt.sha256).is_err()
+    );
+    assert!(!image.join("nested").exists());
+
+    // One fresh CLI process starts its stage counter at zero. Try the two
+    // punctuation spellings under the exact PID used for the transfer.
+    for separator in ["-", "+"] {
+        let output = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(r#"exec "$1" "$2" backup "$3/.SHALEWRIT-STAGE-$$${4}0""#)
+            .arg("checkpoint-test")
+            .arg(env!("CARGO_BIN_EXE_shalewrit"))
+            .arg(&source)
+            .arg(&s.0)
+            .arg(separator)
+            .output()?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains(&receipt.sha256));
+    }
+    Ok(())
+}

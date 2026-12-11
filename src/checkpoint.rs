@@ -91,12 +91,21 @@ struct Stage(Option<PathBuf>);
 
 impl Stage {
     fn create(parent: &Path, destination: &Path) -> Result<Self> {
+        // Make the two basenames differ in a punctuation mark that case folding
+        // and canonical Unicode normalization preserve. This holds before mkdir:
+        // an unpublished stage must never become visible at the requested path.
+        let name = destination.file_name().expect("resolved destination name");
+        let separator = if name.as_encoded_bytes().contains(&b'+') {
+            '-'
+        } else {
+            '+'
+        };
         for _ in 0..64 {
             let id = STAGE_ID.fetch_add(1, Ordering::Relaxed);
-            let p = parent.join(format!(".shalewrit-stage-{}-{id}", std::process::id()));
-            if p == destination {
-                continue;
-            }
+            let p = parent.join(format!(
+                ".shalewrit-stage-{}{separator}{id}",
+                std::process::id()
+            ));
             match private_dir(&p) {
                 Ok(()) => return Ok(Self(Some(p))),
                 Err(Error::Io(e)) if e.kind() == io::ErrorKind::AlreadyExists => continue,
