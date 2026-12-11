@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+mod batch_input;
+
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::io::{self, Read, Write};
@@ -17,11 +19,15 @@ const HELP: &str = "Usage: shalewrit DATABASE COMMAND [ARGUMENTS]
   delete KEY [--buffered]           Append a tombstone
   scan [START [END [LIMIT]]]        Print hex pairs over [START, END)
   flush | compact | sync            Checkpoint, merge all runs, or sync the WAL
-  inspect                           Verify and describe physical storage
+  batch EXPECTED FILE               Commit a checked tab-separated hex batch
+  verify                            Audit without changing the source
+  backup DEST                       Create an independently restorable checkpoint
+  restore DEST SHA256               Restore this checkpoint to a new directory
+  inspect                           Recover and describe physical storage
   bench ROWS [--buffered]            Measure a new database with 1..=10000 rows
 
 Use an empty START or END argument to leave the corresponding bound open.
-A missing key exits 1. Errors exit 2. A busy database exits 3.";
+A missing key exits 1. Errors exit 2. A busy database exits 3. A stale batch exits 4.";
 
 fn bytes(arg: &OsStr, max: usize) -> Result<Vec<u8>, Error> {
     let value = arg.to_str().ok_or(Error::Invalid("expected UTF-8"))?;
@@ -118,6 +124,61 @@ fn run(args: Vec<OsString>, out: &mut impl Write) -> Result<bool, Error> {
     let key = |arg: &OsString| bytes(arg, MAX_KEY);
     if let ("bench", [rows]) = (name, params) {
         return bench(root, number(rows)?, options, out).map(|()| true);
+    }
+    match (name, params) {
+        ("verify", []) => {
+            let report = shalewrit::verify_directory(root)?;
+            writeln!(
+                out,
+                "sequence={} live_bytes={} valid_wal_bytes={} incomplete_tail_bytes={}",
+                report.sequence,
+                report.live_bytes,
+                report.valid_wal_bytes,
+                report.incomplete_tail_bytes
+            )?;
+            return Ok(true);
+        }
+        ("backup", [dest]) => {
+            let receipt = shalewrit::create_checkpoint(root, Path::new(dest))?;
+            writeln!(
+                out,
+                "sequence={} live_bytes={} files={} bytes={} sha256={}",
+                receipt.sequence, receipt.live_bytes, receipt.files, receipt.bytes, receipt.sha256
+            )?;
+            return Ok(true);
+        }
+        ("restore", [dest, hash]) => {
+            let pin = hash
+                .to_str()
+                .ok_or(Error::Invalid("expected checkpoint SHA-256"))?;
+            let receipt = shalewrit::restore_checkpoint_verified(root, Path::new(dest), pin)?;
+            writeln!(
+                out,
+                "sequence={} live_bytes={} sha256={}",
+                receipt.sequence, receipt.live_bytes, receipt.sha256
+            )?;
+            return Ok(true);
+        }
+        ("batch", [sequence, path]) => {
+            let expected = sequence
+                .to_str()
+                .and_then(|s| s.parse::<u64>().ok())
+                .ok_or(Error::Invalid("expected unsigned mutation sequence"))?;
+            let items = batch_input::load(path)?;
+            if !root.join("MANIFEST").is_file() {
+                return Err(Error::Invalid("missing database manifest"));
+            }
+            let mut db = Database::open(root, options)?;
+            let ops: Vec<_> = items.iter().map(|i| i.mutation()).collect();
+            let receipt = db.write_batch_at(expected, &ops)?;
+            writeln!(
+                out,
+                "first_sequence={} last_sequence={}",
+                receipt.first_sequence, receipt.last_sequence
+            )?;
+            return Ok(true);
+        }
+        _ => {}
     }
     let valid = matches!(
         (name, params),
@@ -267,6 +328,10 @@ fn main() -> ExitCode {
     {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(1),
+        Err(error @ Error::Conflict { .. }) => {
+            eprintln!("shalewrit: {error}");
+            ExitCode::from(4)
+        }
         Err(Error::Busy) => {
             eprintln!("shalewrit: {}", Error::Busy);
             ExitCode::from(3)

@@ -1,0 +1,11 @@
+flowchart TD
+    W[Single-key writes] --> L[Checksummed WAL]
+    L --> M[Sorted memtable]
+    B[Guarded multi-key batch] --> G[Stage new generation]
+    M --> G
+    G --> S[Sync sorted runs and next WAL]
+    S --> P[Atomic manifest publication]
+    P --> R[Ordered reads and immutable snapshots]
+    P --> V[Read-only verifier and checkpoint exporter]
+    V --> I[Independent image with SHA-256 receipt]
+    I --> T[Verified restore to a new directory]
