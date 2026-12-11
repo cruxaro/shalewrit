@@ -33,6 +33,10 @@ point reads in reverse key order. There is no warmup. Percentiles describe
 individual operations in a single process. Fast timings include clock
 overhead and the workload can benefit from the OS page cache.
 
+The [native SQLite comparison](performance.md) includes matched singleton and
+16-edit transactions, warmed queries, maintenance pauses, memory and file
+sizes. Its standalone benchmark also measures decoded-cache allocation costs.
+
 ## Candidate packaging
 
 Run the full suite on the minimum Rust version and the current stable compiler. From a clean checkout, use Python 3.12 or newer with `python3 scripts/package.py native /path/to/new-output` to build a native archive and checksum. The packager takes its Rust source, manuals and examples from the reviewed Git tree. The archive includes dependency notices, a target-specific inventory, compiler identity, lockfile digest and revision. `python3 scripts/package.py source /path/to/another-new-output` assembles a format-compatible offline source kit using the locked Cargo registry inputs. Copying the source checkout alone requires a dependency fetch on a fresh machine.

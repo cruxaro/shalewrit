@@ -69,6 +69,7 @@ def build(mode, destination):
                 shutil.copyfile(source / name, stage / name)
             shutil.copytree(source / "docs", stage / "docs")
             shutil.copytree(source / "examples", stage / "examples")
+            shutil.copytree(source / "benchmarks", stage / "benchmarks")
             notices = stage / "licenses"
             metadata = json.loads(output("cargo", "metadata", "--locked", "--offline", "--format-version",
                                          "1", "--filter-platform", host, cwd=source))
