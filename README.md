@@ -2,13 +2,12 @@
 
 Shalewrit stores ordered byte-string keys in a local directory. Embed the Rust
 library for point lookups, range scans and snapshots. Use the CLI to inspect WAL
-recovery and sorted runs in the same format the library reads.
+recovery and sorted runs in the same format the library reads. Use a checked batch to publish related keys together, or verify a closed store before making a portable checkpoint.
 
-This source is a release candidate until the tagged release is available.
-Build with Rust 1.89 or newer on macOS or Linux. The project has no external
-Cargo dependencies.
+The 0.2 candidate reads and writes format 01. Build with Rust 1.89 or newer on macOS or Linux. Source checkouts require one locked dependency fetch. The source kit includes those dependencies for offline installation.
 
 ```sh
+cargo fetch --locked  # omit when using the vendored source kit
 cargo install --path . --locked --offline
 shalewrit ./catalog init
 shalewrit ./catalog put item:42 hex:00ff
@@ -65,3 +64,10 @@ reached the WAL before an error reached the caller.
 - [Design and literature](docs/design.md)
 - [Verification and measurement](docs/verification.md)
 - [Security boundaries](SECURITY.md)
+
+
+## Atomic changes, verification and recovery
+
+Use [guarded batches](docs/batches.md) for related edits. Each batch publishes one ordinary format-01 generation, which existing v0.1 readers can open. Use [read-only verification](docs/integrity.md) before altering a damaged store. The [checkpoint guide](docs/checkpoints.md) explains how to back up a closed store and restore it to a new directory using a separately retained digest. The [storage diagram](docs/architecture.mmd) shows how these operations share the original publication boundary.
+
+For a binary distribution, compare the SHA-256 of the native archive with the release checksum, unpack into a new directory and run the included `shalewrit --version`. For offline source builds, change into the source kit root so Cargo can discover the vendored dependency configuration. Keep a verified checkpoint before changing application versions. A return to v0.1 loses the read-only verifier, checkpoint commands and guarded batch API. The on-disk format stays compatible. Neither CLI authenticates the application's logical database identity.

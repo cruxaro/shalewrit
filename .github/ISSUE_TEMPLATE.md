@@ -1,0 +1,1 @@
+Provide the Shalewrit version, host operating system, filesystem type, durability mode, and a small synthetic reproducer. Include the last successful command and the error category. If a recovery was involved, state whether the database was copied before a writable open. Do not attach databases, backup images, real keys, customer records or credentials.

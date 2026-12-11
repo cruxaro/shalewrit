@@ -32,3 +32,9 @@ keys with 256-byte values into a new store, compacts, reopens and verifies
 point reads in reverse key order. There is no warmup. Percentiles describe
 individual operations in a single process. Fast timings include clock
 overhead and the workload can benefit from the OS page cache.
+
+## Candidate packaging
+
+Run the full suite on the minimum Rust version and the current stable compiler. From a clean checkout, use Python 3.12 or newer with `python3 scripts/package.py native /path/to/new-output` to build a native archive and checksum. The packager takes its Rust source, manuals and examples from the reviewed Git tree. The archive includes dependency notices, a target-specific inventory, compiler identity, lockfile digest and revision. `python3 scripts/package.py source /path/to/another-new-output` assembles a format-compatible offline source kit using the locked Cargo registry inputs. Copying the source checkout alone requires a dependency fetch on a fresh machine.
+
+The expected-sequence tests check every publication boundary against the old or new state and verify a stale retry cannot advance the history again. The model test applies 10,240 operations in 320 batches, periodically reopens the store, and checks the complete visible keyspace against a separate ordered map. The independent checkpoint tests kill backup and restore during staging and after rename. They do not simulate a lost kernel, disk controller or power supply. Hardware durability requires separate validation.

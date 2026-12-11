@@ -22,3 +22,5 @@ recovery model. Corruption detection is scoped to the format invariants.
 
 Report a suspected security problem through a private channel to the repository
 owner. Include a version and a description without credentials or database files.
+
+Use `verify` on the closed original for a nonmutating integrity check. A writable open can still perform recovery. Before a repair, preserve original evidence under independent access control. Checkpoints bind file membership and contents to a SHA-256 receipt. Retain that receipt separately for a verified restore. A locally stored receipt that an editor can replace along with the image provides no proof of origin. No data encryption is provided. Use owner-controlled directory ancestors and do not concurrently rename or edit files with external tools. Backup and restore refuse an existing destination. A killed publication can leave an unreferenced private staging directory. Inspect it before arranging any removal.
