@@ -1,0 +1,43 @@
+name: Verify
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    if: github.event.repository.private == false
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install minimum supported Rust
+        run: rustup toolchain install 1.89.0 --profile minimal
+      - name: Test and rehearse clean installation
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo +1.89.0 test --offline --locked -j 1 -- --test-threads=1
+          work="$(mktemp -d)"
+          cargo +1.89.0 install --path . --offline --locked --root "$work/install" -j 1
+          cli="$work/install/bin/shalewrit"
+          "$cli" "$work/data" init
+          "$cli" "$work/data" put demo hex:00ff
+          test "$("$cli" "$work/data" get demo)" = 00ff
+          "$cli" "$work/data" flush
+          "$cli" "$work/data" delete demo
+          "$cli" "$work/data" compact
+          code=0
+          "$cli" "$work/data" get demo || code=$?
+          test "$code" -eq 1
+          "$cli" "$work/data" inspect
