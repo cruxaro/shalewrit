@@ -4,7 +4,7 @@ On a 2,048-key synthetic fixture, Shalewrit’s warm point lookups and 16-row sc
 
 ## Reproduce the workload
 
-The standalone harness is in [benchmarks/sqlite](../benchmarks/sqlite/). It requires Rust, a C compiler, `ar`, Python 3.10 or newer, the native SQLite development headers and library, and `/usr/bin/time`. The measured host supplied SQLite through the macOS SDK and system dynamic library. Run the following from the repository root. All stores, binaries and timing records go in a fresh temporary directory.
+The standalone harness is in [benchmarks/sqlite](../benchmarks/sqlite/). It requires Rust, a C compiler, `ar`, Python 3.10 or newer, the native SQLite development headers and library, and `/usr/bin/time`. The measured host supplied SQLite through the macOS SDK and system dynamic library. Run the following from a source checkout or extracted source kit. With the source kit, pass the revision from `BUILD.json` to `--revision`. All stores, binaries and timing records go in a fresh temporary directory.
 
 ```sh
 bench_root=$(mktemp -d)
