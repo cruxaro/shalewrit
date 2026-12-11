@@ -323,31 +323,7 @@ fn killed_writers_preserve_acknowledged_state() -> Result<()> {
         database.delete(b"remove")?;
         database.put(b"keep", b"new")?;
         drop(database);
-        let mut child = Command::new(std::env::current_exe()?)
-            .args(["--exact", "tests::crash_child", "--nocapture"])
-            .env("SHALEWRIT_CRASH_DATABASE", scratch.db())
-            .env("SHALEWRIT_CRASH_POINT", point)
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()?;
-        let stderr = child.stderr.take().unwrap();
-        let (send, recv) = mpsc::channel();
-        let monitor = std::thread::spawn(move || {
-            for line in BufReader::new(stderr)
-                .lines()
-                .map_while(std::result::Result::ok)
-            {
-                if line.starts_with("boundary=") {
-                    let _ = send.send(line);
-                    break;
-                }
-            }
-        });
-        let observed = recv.recv_timeout(Duration::from_secs(5));
-        let _ = child.kill();
-        assert!(!child.wait()?.success());
-        monitor.join().unwrap();
-        assert_eq!(observed.unwrap(), format!("boundary={point}"));
+        kill_at_boundary(&scratch.db(), point, "tests::crash_child")?;
         let database = Database::open(scratch.db(), Options::default())?;
         assert_eq!(database.get(b"remove")?, None, "{point}");
         assert_eq!(database.get(b"keep")?, Some(b"new".to_vec()), "{point}");
@@ -355,6 +331,211 @@ fn killed_writers_preserve_acknowledged_state() -> Result<()> {
             assert_eq!(database.get(b"acknowledged")?, Some(b"durable".to_vec()));
         }
         database.inspect()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn batch_validation_snapshots_and_sequence_guard() -> Result<()> {
+    let scratch = Scratch::new("batch");
+    let mut db = Database::open(scratch.db(), settings())?;
+    db.put(b"stock", b"four")?;
+    let frozen = db.snapshot()?;
+    let group = [
+        Mutation::Put(b"stock", b"three"),
+        Mutation::Delete(b"stock"),
+        Mutation::Put(b"stock", b"two"),
+        Mutation::Put(b"empty", b""),
+    ];
+    let bad = [Mutation::Delete(b"stock"), Mutation::Put(b"", b"invalid")];
+    assert!(matches!(db.write_batch(&bad), Err(Error::Invalid(_))));
+    assert_eq!(db.sequence()?, 1);
+    let large = vec![0; MAX_VALUE];
+    assert!(matches!(
+        db.write_batch(&[Mutation::Put(b"x", &large); 17]),
+        Err(Error::Limit(_))
+    ));
+    assert!(matches!(
+        db.write_batch(&[Mutation::Delete(b"x"); MAX_BATCH_OPS + 1]),
+        Err(Error::Invalid(_))
+    ));
+    assert_eq!(
+        db.write_batch_at(1, &group)?,
+        BatchReceipt {
+            first_sequence: 2,
+            last_sequence: 5
+        }
+    );
+    assert_eq!(frozen.get(b"stock")?.as_deref(), Some(b"four".as_slice()));
+    assert_eq!(frozen.get(b"empty")?, None);
+    assert_eq!(db.get(b"empty")?, Some(Vec::new()));
+    assert_eq!(db.get(b"stock")?.as_deref(), Some(b"two".as_slice()));
+    assert!(matches!(
+        db.write_batch_at(1, &group),
+        Err(Error::Conflict {
+            expected: 1,
+            actual: 5
+        })
+    ));
+    drop(db);
+    let db = Database::open(scratch.db(), settings())?;
+    assert_eq!(db.sequence()?, 5);
+    assert_eq!(db.inspect()?.live_bytes, 27); // two row headers, two five-byte keys and a three-byte value
+    Ok(())
+}
+
+#[test]
+fn long_mixed_batches_match_reference() -> Result<()> {
+    let scratch = Scratch::new("model-batch");
+    let mut db = Database::open(scratch.db(), settings())?;
+    let mut state = BTreeMap::new();
+    let mut seed = 912372_u64;
+    let mut seq = 0;
+    for round in 0..320 {
+        let mut input = vec![];
+        for index in 0..32 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let key = ((seed >> 32) % 521).to_be_bytes().to_vec();
+            let value =
+                (!seed.is_multiple_of(7)).then(|| (index as u64 ^ seed).to_be_bytes().to_vec());
+            input.push((key, value));
+        }
+        let commands: Vec<_> = input
+            .iter()
+            .map(|(k, v)| match v {
+                Some(v) => Mutation::Put(k, v),
+                None => Mutation::Delete(k),
+            })
+            .collect();
+        seq = db.write_batch_at(seq, &commands)?.last_sequence;
+        for (k, v) in input {
+            if let Some(v) = v {
+                state.insert(k, v);
+            } else {
+                state.remove(&k);
+            }
+        }
+        if round % 23 == 0 {
+            drop(db);
+            db = Database::open(scratch.db(), settings())?;
+            assert_eq!(
+                db.scan(b"", None, MAX_SCAN)?,
+                state.clone().into_iter().collect::<Vec<_>>()
+            );
+        }
+    }
+    assert_eq!(seq, 10240);
+    assert_eq!(
+        db.scan(b"", None, MAX_SCAN)?,
+        state.into_iter().collect::<Vec<_>>()
+    );
+    Ok(())
+}
+
+fn kill_at_boundary(root: &Path, point: &str, test_name: &str) -> Result<()> {
+    let mut child = Command::new(std::env::current_exe()?)
+        .args(["--exact", test_name, "--nocapture"])
+        .env("SHALEWRIT_CRASH_DATABASE", root)
+        .env("SHALEWRIT_CRASH_POINT", point)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let stderr = child.stderr.take().unwrap();
+    let (send, recv) = mpsc::channel();
+    let monitor = std::thread::spawn(move || {
+        for line in BufReader::new(stderr)
+            .lines()
+            .map_while(std::result::Result::ok)
+        {
+            if line.starts_with("boundary=") {
+                let _ = send.send(line);
+                break;
+            }
+        }
+    });
+    let observed = recv.recv_timeout(Duration::from_secs(5));
+    let _ = child.kill();
+    assert!(!child.wait()?.success());
+    monitor.join().unwrap();
+    assert_eq!(observed.unwrap(), format!("boundary={point}"));
+    Ok(())
+}
+
+#[test]
+fn batch_kill_child() -> Result<()> {
+    let Ok(root) = std::env::var("SHALEWRIT_CRASH_DATABASE") else {
+        return Ok(());
+    };
+    let mut db = Database::open(root, Options::default())?;
+    db.write_batch_at(
+        4,
+        &[
+            Mutation::Delete(b"old"),
+            Mutation::Put(b"new", b"one"),
+            Mutation::Put(b"new", b"two"),
+        ],
+    )?;
+    boundary("after-batch-ack");
+    panic!("missing worker barrier");
+}
+
+#[test]
+fn killed_batch_exposes_one_complete_generation() -> Result<()> {
+    for (point, committed) in [
+        ("table-synced", false),
+        ("next-wal-synced", false),
+        ("files-dir-synced", false),
+        ("manifest-synced", false),
+        ("manifest-renamed", true),
+        ("manifest-dir-synced", true),
+        ("files-retired", true),
+        ("after-batch-ack", true),
+    ] {
+        let tmp = Scratch::new(point);
+        let root = tmp.db();
+        let mut db = Database::open(&root, Options::default())?;
+        db.put(b"old", b"value")?;
+        db.put(b"always", b"first")?;
+        db.flush()?;
+        db.put(b"always", b"second")?;
+        db.put(b"pending", b"wal")?;
+        drop(db);
+        kill_at_boundary(&root, point, "tests::batch_kill_child")?;
+        let mut db = Database::open(&root, Options::default())?;
+        assert_eq!(db.sequence()?, if committed { 7 } else { 4 }, "{point}");
+        assert_eq!(
+            db.get(b"always")?.as_deref(),
+            Some(b"second".as_slice()),
+            "{point}"
+        );
+        assert_eq!(
+            db.get(b"pending")?.as_deref(),
+            Some(b"wal".as_slice()),
+            "{point}"
+        );
+        assert_eq!(
+            db.get(b"new")?.as_deref(),
+            committed.then_some(b"two".as_slice()),
+            "{point}"
+        );
+        assert_eq!(
+            db.get(b"old")?.as_deref(),
+            (!committed).then_some(b"value".as_slice()),
+            "{point}"
+        );
+        let retry = db.write_batch_at(
+            4,
+            &[
+                Mutation::Delete(b"old"),
+                Mutation::Put(b"new", b"one"),
+                Mutation::Put(b"new", b"two"),
+            ],
+        );
+        if committed {
+            assert!(matches!(retry, Err(Error::Conflict { actual: 7, .. })));
+        } else {
+            assert_eq!(retry?.last_sequence, 7);
+        }
     }
     Ok(())
 }

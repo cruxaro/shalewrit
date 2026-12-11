@@ -9,9 +9,16 @@
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 compile_error!("Shalewrit supports macOS and Linux");
 
+mod batch;
+pub use batch::{BatchReceipt, MAX_BATCH_BYTES, MAX_BATCH_OPS, Mutation};
+
+mod checkpoint;
 mod format;
 mod store;
 mod table;
+mod verify;
+
+pub use verify::{Verification, verify_directory};
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -20,6 +27,8 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+
+pub use checkpoint::{CheckpointInfo, create_checkpoint, restore_checkpoint, restore_checkpoint_verified};
 
 use format::Row;
 use store::{Kind, Manifest, Wal};
@@ -55,6 +64,13 @@ pub enum Error {
     Invalid(&'static str),
     /// A configured or format limit was reached.
     Limit(&'static str),
+    /// A guarded batch expected another mutation sequence. No batch was written.
+    Conflict {
+        /// Sequence supplied by the caller.
+        expected: u64,
+        /// Current sequence on this handle.
+        actual: u64,
+    },
     /// A cooperating database handle holds the lock.
     Busy,
     /// A prior write or publication failed. Close and reopen to recover.
@@ -68,6 +84,7 @@ impl fmt::Display for Error {
             Self::Corrupt(reason) => write!(f, "corrupt storage: {reason}"),
             Self::Invalid(reason) => write!(f, "invalid input: {reason}"),
             Self::Limit(reason) => write!(f, "storage limit: {reason}"),
+            Self::Conflict { expected, actual } => write!(f, "batch expected sequence {expected}, found {actual}"),
             Self::Busy => f.write_str("database is already open"),
             Self::Unavailable => {
                 f.write_str("close and reopen the database to recover from a prior write failure")
@@ -208,24 +225,33 @@ impl Database {
             .collect::<Result<_>>()?;
         let (wal, recovery) = Wal::recover(root, &manifest)?;
         let cache = Arc::new(Cache::new(options.cache_blocks));
-        // Only the final value for each WAL key changes the checkpoint's total.
-        let mut delta = 0_i64;
-        for (key, value) in &recovery.mem {
-            let old = disk_get(&tables, &cache, key)?;
-            delta +=
-                row_bytes(key, value.as_deref()) as i64 - row_bytes(key, old.as_deref()) as i64;
-        }
-        let live_bytes = manifest
-            .live_bytes
-            .checked_add_signed(delta)
-            .filter(|bytes| *bytes <= MAX_LIVE_BYTES)
-            .ok_or(Error::Corrupt("WAL and manifest live-byte totals disagree"))?;
-        manifest.retire(root, || {
-            for table in &tables {
-                table.verify()?;
+        let obsolete = manifest.obsolete_paths(root)?;
+        let live_bytes = if recovery.truncated != 0 || !obsolete.is_empty() {
+            // Validate the entire selected history before modifying any recovery evidence.
+            let live = verify::logical_bytes(&manifest, &tables, &recovery.mem)?;
+            if recovery.truncated != 0 {
+                wal.file.set_len(recovery.valid_bytes as u64)?;
+                wal.file.sync_all()?;
             }
-            store::sync_dir(root)
-        })?;
+            if !obsolete.is_empty() {
+                store::sync_dir(root)?;
+                for old in obsolete {
+                    store::remove_if_present(&old)?;
+                }
+            }
+            live
+        } else {
+            // A clean open needs only the final value of each replayed key.
+            let mut delta = 0_i64;
+            for (key, value) in &recovery.mem {
+                let old = disk_get(&tables, &cache, key)?;
+                delta += row_bytes(key, value.as_deref()) as i64
+                    - row_bytes(key, old.as_deref()) as i64;
+            }
+            manifest.live_bytes.checked_add_signed(delta)
+                .filter(|bytes| *bytes <= MAX_LIVE_BYTES)
+                .ok_or(Error::Corrupt("WAL and manifest live-byte totals disagree"))?
+        };
         Ok(Self {
             root: root.to_owned(),
             options,

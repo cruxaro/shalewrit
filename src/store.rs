@@ -118,6 +118,19 @@ pub(crate) fn lock(root: &Path) -> Result<File> {
     }
 }
 
+/// Acquire the existing lock without creating any filesystem entries.
+pub(crate) fn lock_existing(root: &Path) -> Result<File> {
+    if !fs::symlink_metadata(root)?.is_dir() {
+        return Err(Error::Invalid("database path must be a directory"));
+    }
+    let file = read_file(&root.join(LOCK))?;
+    match file.try_lock_shared() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => Err(Error::Busy),
+        Err(TryLockError::Error(error)) => Err(error.into()),
+    }
+}
+
 pub(crate) fn sync_dir(root: &Path) -> Result<()> {
     File::open(root)?.sync_all()?;
     Ok(())
@@ -142,8 +155,8 @@ fn entries(root: &Path) -> Result<Vec<DirectoryEntry>> {
 impl Manifest {
     pub fn open(root: &Path) -> Result<Self> {
         let manifest_path = root.join(MANIFEST);
-        let names = entries(root)?;
         if !regular(&manifest_path)? {
+            let names = entries(root)?;
             if names.iter().any(|entry| {
                 !matches!(entry.name.as_str(), LOCK | PENDING | INITIAL_WAL)
                     && entry.managed != Some((Kind::Wal, 1))
@@ -175,7 +188,11 @@ impl Manifest {
             manifest.publish(root, |_| {})?;
             return Ok(manifest);
         }
-        let mut file = read_file(&manifest_path)?;
+        Self::load(root)
+    }
+
+    pub(crate) fn load(root: &Path) -> Result<Self> {
+        let mut file = read_file(&root.join(MANIFEST))?;
         let data = format::strict_frame(&mut file, MAX_MANIFEST)?;
         if file.metadata()?.len() != (FRAME_HEADER + data.len()) as u64 {
             return Err(Error::Corrupt("trailing manifest bytes"));
@@ -202,6 +219,13 @@ impl Manifest {
             tables.push(id);
         }
         input.finish()?;
+        if (generation == 1 && (checkpoint != 0 || live_bytes != 0 || !tables.is_empty()))
+            || (generation > 1 && tables.first() != Some(&generation))
+        {
+            return Err(Error::Corrupt(
+                "manifest counters or newest table contradict generation",
+            ));
+        }
         Ok(Self {
             generation,
             checkpoint,
@@ -230,9 +254,19 @@ impl Manifest {
         Ok(())
     }
 
-    pub fn retire(&self, root: &Path, verify: impl FnOnce() -> Result<()>) -> Result<()> {
+    pub(crate) fn obsolete_paths(&self, root: &Path) -> Result<Vec<PathBuf>> {
         let mut obsolete_paths = Vec::new();
         for entry in entries(root)? {
+            if let Some((ref kind, id)) = entry.managed
+                && id > self.generation
+                && (Some(id) != self.generation.checked_add(1)
+                    || (*kind == Kind::Wal
+                        && fs::metadata(root.join(&entry.name))?.len() > FILE_HEADER))
+            {
+                return Err(Error::Corrupt(
+                    "files ahead of manifest contain unexpected history",
+                ));
+            }
             let obsolete = match entry.managed {
                 Some((Kind::Wal, id)) => id != self.generation,
                 Some((Kind::Table, id)) => !self.tables.contains(&id),
@@ -242,6 +276,11 @@ impl Manifest {
                 obsolete_paths.push(root.join(entry.name));
             }
         }
+        Ok(obsolete_paths)
+    }
+
+    pub fn retire(&self, root: &Path, verify: impl FnOnce() -> Result<()>) -> Result<()> {
+        let obsolete_paths = self.obsolete_paths(root)?;
         if !obsolete_paths.is_empty() {
             verify()?;
             for path in obsolete_paths {
@@ -252,7 +291,7 @@ impl Manifest {
     }
 }
 
-fn remove_if_present(path: &Path) -> Result<()> {
+pub(crate) fn remove_if_present(path: &Path) -> Result<()> {
     if regular(path)? {
         fs::remove_file(path)?;
     }
@@ -268,6 +307,7 @@ pub(crate) struct Recovery {
     pub mem: Mem,
     pub last_sequence: u64,
     pub truncated: u64,
+    pub valid_bytes: usize,
     pub frames: usize,
 }
 
@@ -290,47 +330,49 @@ impl Wal {
             return Err(Error::Corrupt("manifest references a missing WAL"));
         }
         let file = OpenOptions::new().read(true).append(true).open(path)?;
+        let recovery = Recovery::read(&file, manifest)?;
+        Ok((
+            Self {
+                bytes: recovery.valid_bytes,
+                file,
+            },
+            recovery,
+        ))
+    }
+}
+
+impl Recovery {
+    pub(crate) fn read(file: &File, manifest: &Manifest) -> Result<Self> {
         let size = file.metadata()?.len();
         if size > (MAX_FLUSH_BYTES + MAX_ROW + FRAME_HEADER + 8) as u64 + FILE_HEADER {
             return Err(Error::Corrupt("WAL exceeds format limit"));
         }
-        let mut reader = BufReader::new(&file);
+        let mut reader = BufReader::new(file);
         format::check_header(&mut reader, WAL_MAGIC, manifest.generation)?;
         let mut bytes = FILE_HEADER as usize;
         let mut last_sequence = manifest.checkpoint;
         let mut frames = 0;
         let mut mem = BTreeMap::new();
-        loop {
-            match format::read_frame(&mut reader, MAX_ROW + 8)? {
-                Frame::Data(body) => {
-                    let mut input = Input(&body);
-                    let seq = input.u64()?;
-                    if last_sequence.checked_add(1) != Some(seq) {
-                        return Err(Error::Corrupt("unexpected WAL sequence"));
-                    }
-                    last_sequence = seq;
-                    let row = Row::decode(&mut input)?;
-                    input.finish()?;
-                    mem.insert(row.key, row.value);
-                    bytes += FRAME_HEADER + body.len();
-                    frames += 1;
-                }
-                Frame::End | Frame::Partial => break,
+        while let Frame::Data(body) = format::read_frame(&mut reader, MAX_ROW + 8)? {
+            let mut input = Input(&body);
+            let seq = input.u64()?;
+            if last_sequence.checked_add(1) != Some(seq) {
+                return Err(Error::Corrupt("unexpected WAL sequence"));
             }
+            last_sequence = seq;
+            let row = Row::decode(&mut input)?;
+            input.finish()?;
+            mem.insert(row.key, row.value);
+            bytes += FRAME_HEADER + body.len();
+            frames += 1;
         }
         let truncated = size - bytes as u64;
-        if truncated != 0 {
-            file.set_len(bytes as u64)?;
-            file.sync_all()?;
-        }
-        Ok((
-            Self { file, bytes },
-            Recovery {
-                mem,
-                last_sequence,
-                truncated,
-                frames,
-            },
-        ))
+        Ok(Self {
+            mem,
+            last_sequence,
+            truncated,
+            valid_bytes: bytes,
+            frames,
+        })
     }
 }
