@@ -373,14 +373,23 @@ mod interrupted {
     use std::sync::mpsc;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+    // The child is a new process with stage counter zero. Exercise names that
+    // could alias its staging directory on a case-insensitive filesystem.
+    fn requested_destination(root: &Path, pid: u32, restore: bool) -> PathBuf {
+        let separator = if restore { '+' } else { '-' };
+        root.join(format!(".SHALEWRIT-STAGE-{pid}{separator}0"))
+    }
+
     #[test]
     fn child() {
         if let Some(root) = std::env::var_os("SHALEWRIT_CHECKPOINT_TEST_ROOT") {
             let root = Path::new(&root);
-            if std::env::var_os("SHALEWRIT_CHECKPOINT_TEST_RESTORE").is_some() {
-                restore_checkpoint(root.join("image"), root.join("destination")).unwrap();
+            let restore = std::env::var_os("SHALEWRIT_CHECKPOINT_TEST_RESTORE").is_some();
+            let dest = requested_destination(root, std::process::id(), restore);
+            if restore {
+                restore_checkpoint(root.join("image"), dest).unwrap();
             } else {
-                create_checkpoint(root.join("source"), root.join("destination")).unwrap();
+                create_checkpoint(root.join("source"), dest).unwrap();
             }
         }
     }
@@ -436,7 +445,7 @@ mod interrupted {
                 let status = child.wait()?;
                 monitor.join().unwrap();
                 assert!(reached.is_ok() && !status.success(), "{point}");
-                let dest = root.join("destination");
+                let dest = requested_destination(&root, child.id(), restore);
                 if point != "checkpoint-renamed" {
                     assert!(!dest.exists());
                     if restore {

@@ -253,24 +253,5 @@ fn equivalent_path_spellings_preserve_the_publication_boundary() -> Result<()> {
     );
     assert!(!image.join("nested").exists());
 
-    // One fresh CLI process starts its stage counter at zero. Try the two
-    // punctuation spellings under the exact PID used for the transfer.
-    for separator in ["-", "+"] {
-        let output = std::process::Command::new("sh")
-            .arg("-c")
-            .arg(r#"exec "$1" "$2" backup "$3/.SHALEWRIT-STAGE-$$${4}0""#)
-            .arg("checkpoint-test")
-            .arg(env!("CARGO_BIN_EXE_shalewrit"))
-            .arg(&source)
-            .arg(&s.0)
-            .arg(separator)
-            .output()?;
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(String::from_utf8_lossy(&output.stdout).contains(&receipt.sha256));
-    }
     Ok(())
 }
