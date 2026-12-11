@@ -125,10 +125,7 @@ impl Stage {
         parent.sync_all().map_err(|error| {
             Error::Io(io::Error::new(
                 error.kind(),
-                format!(
-                    "destination {} is visible; directory synchronization failed: {error}",
-                    dest.display()
-                ),
+                format!("destination {dest:?} is visible, parent synchronization failed: {error}"),
             ))
         })?;
         Ok(())

@@ -28,7 +28,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-pub use checkpoint::{CheckpointInfo, create_checkpoint, restore_checkpoint, restore_checkpoint_verified};
+pub use checkpoint::{
+    CheckpointInfo, create_checkpoint, restore_checkpoint, restore_checkpoint_verified,
+};
 
 use format::Row;
 use store::{Kind, Manifest, Wal};
@@ -84,7 +86,9 @@ impl fmt::Display for Error {
             Self::Corrupt(reason) => write!(f, "corrupt storage: {reason}"),
             Self::Invalid(reason) => write!(f, "invalid input: {reason}"),
             Self::Limit(reason) => write!(f, "storage limit: {reason}"),
-            Self::Conflict { expected, actual } => write!(f, "batch expected sequence {expected}, found {actual}"),
+            Self::Conflict { expected, actual } => {
+                write!(f, "batch expected sequence {expected}, found {actual}")
+            }
             Self::Busy => f.write_str("database is already open"),
             Self::Unavailable => {
                 f.write_str("close and reopen the database to recover from a prior write failure")
@@ -245,10 +249,12 @@ impl Database {
             let mut delta = 0_i64;
             for (key, value) in &recovery.mem {
                 let old = disk_get(&tables, &cache, key)?;
-                delta += row_bytes(key, value.as_deref()) as i64
-                    - row_bytes(key, old.as_deref()) as i64;
+                delta +=
+                    row_bytes(key, value.as_deref()) as i64 - row_bytes(key, old.as_deref()) as i64;
             }
-            manifest.live_bytes.checked_add_signed(delta)
+            manifest
+                .live_bytes
+                .checked_add_signed(delta)
                 .filter(|bytes| *bytes <= MAX_LIVE_BYTES)
                 .ok_or(Error::Corrupt("WAL and manifest live-byte totals disagree"))?
         };

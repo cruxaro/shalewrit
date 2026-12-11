@@ -24,7 +24,9 @@ fn decode(value: &str, max: usize) -> Result<Vec<u8>, Error> {
     }
     value
         .as_bytes()
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|p| {
             let text = std::str::from_utf8(p).map_err(|_| Error::Invalid("invalid batch text"))?;
             u8::from_str_radix(text, 16).map_err(|_| Error::Invalid("invalid hex bytes"))

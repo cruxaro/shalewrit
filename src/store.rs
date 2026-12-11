@@ -209,18 +209,20 @@ impl Manifest {
             return Err(Error::Corrupt("invalid manifest counters"));
         }
         let mut tables = Vec::with_capacity(count);
-        let mut maximum = generation;
+        let mut expected = generation;
         for _ in 0..count {
             let id = input.u64()?;
-            if id < 2 || id > maximum {
-                return Err(Error::Corrupt("unsorted manifest table IDs"));
+            if id < 2 || id != expected {
+                return Err(Error::Corrupt(
+                    "manifest omits or misorders a table generation",
+                ));
             }
-            maximum = id - 1;
+            expected = id - 1;
             tables.push(id);
         }
         input.finish()?;
         if (generation == 1 && (checkpoint != 0 || live_bytes != 0 || !tables.is_empty()))
-            || (generation > 1 && tables.first() != Some(&generation))
+            || (generation > 1 && tables.is_empty())
         {
             return Err(Error::Corrupt(
                 "manifest counters or newest table contradict generation",

@@ -221,7 +221,7 @@ mod tests {
     }
 
     #[test]
-    fn missing_newest_table_reference_cannot_retire_the_newest_values() -> Result<()> {
+    fn missing_active_table_reference_cannot_retire_newer_values() -> Result<()> {
         let scratch = Scratch::new();
         let root = &scratch.0;
         let mut db = Database::open(root, Options::default())?;
@@ -229,21 +229,40 @@ mod tests {
         db.flush()?;
         db.put(b"x", b"new")?;
         db.flush()?;
+        db.put(b"z", b"other")?;
+        db.flush()?;
         drop(db);
-        // Both versions occupy the same bytes. Checking the logical total alone
-        // would accept the obsolete version and discard the newer run.
+        // Substituting the older value for x costs the same number of bytes.
+        // Omitting the intermediate run cannot be detected from its size alone.
         let mut manifest = Manifest::load(root)?;
-        assert_eq!(manifest.tables, [3, 2]);
-        manifest.tables.remove(0);
-        manifest.publish(root, |_| {})?;
-        append_partial(root, 3)?;
-        let before = image(root)?;
-        assert!(matches!(verify_directory(root), Err(Error::Corrupt(_))));
-        assert!(matches!(
-            Database::open(root, Options::default()),
-            Err(Error::Corrupt(_))
-        ));
-        assert_eq!(image(root)?, before);
+        assert_eq!(manifest.tables, [4, 3, 2]);
+        append_partial(root, 4)?;
+        for ids in [vec![3, 2], vec![4, 2], vec![]] {
+            manifest.tables = ids;
+            manifest.publish(root, |_| {})?;
+            let before = image(root)?;
+            assert!(matches!(verify_directory(root), Err(Error::Corrupt(_))));
+            assert!(matches!(
+                Database::open(root, Options::default()),
+                Err(Error::Corrupt(_))
+            ));
+            assert_eq!(image(root)?, before);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn first_generation_requires_zero_checkpoint_and_byte_count() -> Result<()> {
+        let scratch = Scratch::new();
+        let root = &scratch.0;
+        drop(Database::open(root, Options::default())?);
+        let mut manifest = Manifest::load(root)?;
+        for (checkpoint, bytes) in [(1, 0), (0, 1)] {
+            manifest.checkpoint = checkpoint;
+            manifest.live_bytes = bytes;
+            manifest.publish(root, |_| {})?;
+            assert!(matches!(Manifest::load(root), Err(Error::Corrupt(_))));
+        }
         Ok(())
     }
 
