@@ -300,23 +300,18 @@ impl Wal {
         let mut last_sequence = manifest.checkpoint;
         let mut frames = 0;
         let mut mem = BTreeMap::new();
-        loop {
-            match format::read_frame(&mut reader, MAX_ROW + 8)? {
-                Frame::Data(body) => {
-                    let mut input = Input(&body);
-                    let seq = input.u64()?;
-                    if last_sequence.checked_add(1) != Some(seq) {
-                        return Err(Error::Corrupt("unexpected WAL sequence"));
-                    }
-                    last_sequence = seq;
-                    let row = Row::decode(&mut input)?;
-                    input.finish()?;
-                    mem.insert(row.key, row.value);
-                    bytes += FRAME_HEADER + body.len();
-                    frames += 1;
-                }
-                Frame::End | Frame::Partial => break,
+        while let Frame::Data(body) = format::read_frame(&mut reader, MAX_ROW + 8)? {
+            let mut input = Input(&body);
+            let seq = input.u64()?;
+            if last_sequence.checked_add(1) != Some(seq) {
+                return Err(Error::Corrupt("unexpected WAL sequence"));
             }
+            last_sequence = seq;
+            let row = Row::decode(&mut input)?;
+            input.finish()?;
+            mem.insert(row.key, row.value);
+            bytes += FRAME_HEADER + body.len();
+            frames += 1;
         }
         let truncated = size - bytes as u64;
         if truncated != 0 {

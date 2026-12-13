@@ -4,9 +4,11 @@ Shalewrit stores ordered byte-string keys in a local directory. Embed the Rust
 library for point lookups, range scans and snapshots. Use the CLI to inspect WAL
 recovery and sorted runs in the same format the library reads.
 
-This source is a release candidate until the tagged release is available.
 Build with Rust 1.89 or newer on macOS or Linux. The project has no external
-Cargo dependencies.
+Cargo dependencies. Download the [verified v0.1.0 source archive](https://github.com/cruxaro/shalewrit/releases/tag/v0.1.0)
+with an account that has repository access and verify it with its SHA-256
+manifest before extracting it. Run the installation commands in that directory
+or from a source checkout.
 
 ```sh
 cargo install --path . --locked --offline

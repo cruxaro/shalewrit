@@ -273,11 +273,9 @@ impl Iterator for Rows<'_> {
     type Item = Result<Row>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if let Some(rows) = &self.block {
-            if let Some(row) = rows.get(self.row) {
-                self.row += 1;
-                return Some(Ok(row.clone()));
-            }
+        if let Some(row) = self.block.as_ref().and_then(|rows| rows.get(self.row)) {
+            self.row += 1;
+            return Some(Ok(row.clone()));
         }
         if self.index >= self.table.blocks.len() {
             return None;
